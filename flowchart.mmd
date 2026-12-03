@@ -1,0 +1,22 @@
+```mermaid
+flowchart TD
+    A["Start run"] --> B["validate_input_data_keys + validate_solver_params"]
+    B --> C["Resolve solver_params via get_with_default: time_limit, mip_gap, threads, solver_msg, symmetry_breaking, generate_plots"]
+    C --> D["save_input_snapshot -> additional_output/input_used.json"]
+    D --> E["load_problem_data: V, Aij, wij (defaults to Aij), E"]
+    E --> F["validate_graph: symmetry, binary A, zero diagonal, w >= 0, w on E only"]
+    F --> G["build_edge_set + compute_degrees_and_total_weight + build_qubo_matrix"]
+    G --> H["build_mip_model: max sum w_ij y_ij, y_ij <= x_i + x_j, y_ij <= 2 - x_i - x_j, optional x_1 = 0"]
+    H --> I["solve_mip with PULP_CBC_CMD"]
+    I --> J{"status infeasible / unbounded / undefined?"}
+    J -- yes --> J2["Raise RuntimeError"]
+    J -- no --> K{"status optimal?"}
+    K -- no --> K2["Log: best incumbent, not proven optimal"] --> L
+    K -- yes --> L["extract_assignment x*"]
+    L --> M["build_partitions + build_cut_edges + compute_cut_size + compute_qubo_objective + Efficiency"]
+    M --> N["save_metadata_json -> metadata.json"]
+    N --> O{"generate_plots?"}
+    O -- yes --> P["Save assets: graph_partition.png, qubo_matrix.png, solution_summary.png, benchmark_metrics.png"] --> Q
+    O -- no --> Q["Return output: x, V_A, V_B, E_cut, Q_x, CutSize, Efficiency"]
+    Q --> R["End run"]
+```

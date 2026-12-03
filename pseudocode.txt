@@ -1,0 +1,67 @@
+QCentroid Exact Max-Cut Solver (PuLP + CBC MIP) - Pseudocode
+============================================================
+
+FUNCTION run(input_data, solver_params, extra_arguments):
+
+    # 1. Contract validation (fail loudly on unknown keys)
+    validate_input_data_keys(input_data)        # allowed: V, E, Aij, wij
+    validate_solver_params(solver_params)       # allowed: time_limit, mip_gap, threads,
+                                                #          solver_msg, symmetry_breaking,
+                                                #          generate_plots
+
+    # 2. Resolve solver params (missing ones default and are logged)
+    time_limit        <- get_with_default(solver_params, "time_limit", null)
+    mip_gap           <- get_with_default(solver_params, "mip_gap", 0.0)
+    threads           <- get_with_default(solver_params, "threads", null)
+    solver_msg        <- get_with_default(solver_params, "solver_msg", false)
+    symmetry_breaking <- get_with_default(solver_params, "symmetry_breaking", true)
+    generate_plots    <- get_with_default(solver_params, "generate_plots", true)
+
+    # 3. Traceability snapshot (always, excludes extra_arguments)
+    save_input_snapshot(input_data, solver_params) -> additional_output/input_used.json
+
+    # 4. Load and validate the instance
+    V, A, w, E_declared <- load_problem_data(input_data)      # w defaults to A if absent
+    validate_graph(V, A, w)                                   # symmetry, binary A, zero diag,
+                                                              # w >= 0, w supported on E
+    edges   <- build_edge_set(V, A)                           # E = {(i,j): i<j, A_ij = 1}
+    IF E_declared is given AND E_declared != |edges|: LOG mismatch, use derived
+    degrees, W <- compute_degrees_and_total_weight(V, edges, w)   # d_i, W
+    Q_matrix   <- build_qubo_matrix(V, edges, degrees, w)         # Q_ii=-d_i, Q_ij=w_ij
+
+    # 5. Build MIP model (exact linearization of the QUBO)
+    model, x, y <- build_mip_model(V, edges, w, symmetry_breaking):
+        maximize   sum_{(i,j) in E} w_ij * y_ij
+        subject to y_ij <= x_i + x_j
+                   y_ij <= 2 - x_i - x_j
+                   x_1 = 0                      (if symmetry_breaking)
+                   x_i binary, y_ij in [0,1]
+
+    # 6. Solve with open-source CBC
+    status, solve_seconds <- solve_mip(model, time_limit, mip_gap, threads, solver_msg)
+    IF status in {Infeasible, Unbounded, Undefined}: RAISE RuntimeError
+    IF status != Optimal: LOG "best incumbent, not proven optimal"
+
+    # 7. Extract and evaluate the solution
+    x_star     <- extract_assignment(V, x)            # RAISE RuntimeError if any value missing
+    V_A, V_B   <- build_partitions(V, x_star)
+    E_cut      <- build_cut_edges(edges, x_star)      # {(i,j): x_i != x_j}
+    CutSize    <- compute_cut_size(E_cut, w)
+    Q_x        <- compute_qubo_objective(V, edges, w, degrees, x_star)   # = -CutSize
+    Efficiency <- CutSize / W  (0 if W = 0)
+    IF |mip_objective - CutSize| > 1e-6: LOG discrepancy
+
+    # 8. Diagnostics outside the output schema -> assets
+    save_metadata_json({graph, benchmark_metrics, solver_metadata,
+                        qubo_matrix, assignment_by_vertex})
+
+    # 9. IF generate_plots:
+    #      save_graph_partition_plot(...)     -> graph_partition.png
+    #      save_qubo_matrix_plot(...)         -> qubo_matrix.png
+    #      save_solution_summary_plot(...)    -> solution_summary.png
+    #      save_benchmark_metrics_plot(...)   -> benchmark_metrics.png
+
+    # 10. Schema-compliant output
+    RETURN { x, V_A, V_B, E_cut, Q_x, CutSize, Efficiency }
+
+END FUNCTION
